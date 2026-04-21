@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Seoul Pro 2026</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Noto Sans JP', sans-serif; background-color: #FFFDF0; color: #4A4A4A; }
+        .card-shadow { box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.05); }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        #map { height: 60vh; width: 100%; border-radius: 30px; z-index: 10; }
+        .timeline-line { position: absolute; left: 19px; top: 40px; bottom: -20px; width: 2px; border-left: 2px dashed #E5E7EB; }
+        .last-item .timeline-line { display: none; }
+        .active-tab { color: #D97706; transform: translateY(-5px); transition: all 0.3s ease; }
+    </style>
+</head>
+<body>
+    <div id="app" class="max-w-md mx-auto min-h-screen flex flex-col">
+        
+        <header class="p-8 pb-4">
+            <h1 class="text-3xl font-medium tracking-tight">{{ activeTab === 'billing' ? '分帳與開支' : activeTab === 'map' ? '地點預覽' : '首爾行程表' }}</h1>
+            <p v-if="activeTab === 'billing'" class="text-xs text-gray-400 mt-2">1 KRW ≈ {{ exchangeRate }} HKD (可點擊下方項目進行編輯)</p>
+        </header>
+
+        <main class="flex-grow pb-32">
+
+            <div v-if="activeTab === 'itinerary'" class="px-6 animate-fadeIn">
+                <div class="flex overflow-x-auto py-2 gap-4 hide-scrollbar mb-6">
+                    <button v-for="(day, index) in itinerary" :key="index"
+                        @click="currentDayIndex = index"
+                        :class="['flex-shrink-0 w-16 h-20 rounded-3xl flex flex-col items-center justify-center transition-all', 
+                                currentDayIndex === index ? 'bg-amber-200 text-amber-900 card-shadow' : 'bg-white text-gray-300 shadow-sm']">
+                        <span class="text-[10px] uppercase font-bold">{{ day.week }}</span>
+                        <span class="text-xl font-bold">{{ day.date.split('/')[0] }}</span>
+                    </button>
+                </div>
+
+                <div class="space-y-0 relative">
+                    <div v-for="(item, i) in currentDay.events" :key="i" :class="['relative mb-8', i === currentDay.events.length - 1 ? 'last-item' : '']">
+                        <div class="timeline-line"></div>
+                        <div class="absolute left-[12px] top-1 w-4 h-4 rounded-full bg-amber-400 border-4 border-white z-10"></div>
+                        <div class="ml-12">
+                            <div class="bg-white rounded-[25px] p-5 card-shadow" @click="editEvent(i)">
+                                <div class="flex justify-between items-center mb-2">
+                                    <span class="text-[11px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">{{ item.time }}</span>
+                                    <button @click.stop="removeEvent(i)" class="text-gray-200 text-xs">✕</button>
+                                </div>
+                                <h3 class="text-lg font-medium text-gray-800">{{ item.location }}</h3>
+                                <a v-if="item.address" :href="'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(item.address)" 
+                                   target="_blank" class="text-[11px] text-blue-400 flex items-center gap-1 mt-1" @click.stop>
+                                   📍 {{ item.address }}
+                                </a>
+                                <p v-if="item.note" class="text-xs text-gray-400 mt-3 p-3 bg-gray-50 rounded-xl italic">{{ item.note }}</p>
+                            </div>
+                            <div v-if="item.transport" class="my-4 ml-2 flex items-center gap-2">
+                                <span class="text-sm">🚋</span>
+                                <span class="text-[11px] font-medium text-amber-700 bg-amber-100/50 px-3 py-1 rounded-full">{{ item.transport }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <button @click="openAddEvent" class="w-full py-5 border-2 border-dashed border-amber-200 rounded-[30px] text-amber-400 text-sm font-light">+ 加入新行程點</button>
+            </div>
+
+            <div v-if="activeTab === 'billing'" class="px-6 animate-fadeIn">
+                <div class="bg-white rounded-[35px] p-8 card-shadow border border-amber-100 mb-8">
+                    <div class="flex justify-between items-center mb-6">
+                        <h3 class="text-lg font-bold text-amber-900">{{ isEditingExpense ? '📝 正在編輯' : '💰 新增支出' }}</h3>
+                        <span v-if="isEditingExpense" @click="cancelExpenseEdit" class="text-xs text-gray-400 underline">取消</span>
+                    </div>
+                    <div class="space-y-4">
+                        <input v-model="expenseForm.item" placeholder="開支項目 (例如: 韓牛午餐)" class="w-full p-4 bg-gray-50 rounded-2xl outline-none text-sm border border-transparent focus:border-amber-200">
+                        <div class="grid grid-cols-2 gap-3">
+                            <input v-model="expenseForm.payer" placeholder="付款人" class="p-4 bg-gray-50 rounded-2xl outline-none text-sm">
+                            <input v-model.number="expenseForm.krw" type="number" placeholder="KRW 金額" class="p-4 bg-gray-50 rounded-2xl outline-none text-sm">
+                        </div>
+                        <button @click="saveExpense" :class="['w-full py-4 rounded-2xl font-bold text-sm transition-all', isEditingExpense ? 'bg-amber-400 text-amber-900' : 'bg-stone-800 text-white']">
+                            {{ isEditingExpense ? '確認更新內容' : '加入分帳清單' }}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-[35px] p-6 card-shadow">
+                    <div class="flex justify-between items-center mb-8 px-2">
+                        <div>
+                            <p class="text-[10px] text-gray-400 uppercase tracking-widest">Total Spent</p>
+                            <p class="text-3xl font-bold text-amber-900">HK$ {{ totalHKD.toFixed(1) }}</p>
+                        </div>
+                        <div class="text-right">
+                            <p class="text-[10px] text-gray-400 uppercase">KRW</p>
+                            <p class="text-sm font-medium text-gray-400">₩ {{ totalKRW.toLocaleString() }}</p>
+                        </div>
+                    </div>
+
+                    <div class="space-y-4">
+                        <div v-for="(exp, i) in expenses" :key="i" 
+                             class="group flex justify-between items-center p-4 rounded-2xl border border-gray-50 hover:bg-amber-50/50 transition-all">
+                            <div class="flex items-center gap-4">
+                                <div class="w-10 h-10 bg-amber-100 rounded-full flex items-center justify-center text-xs font-bold text-amber-700">
+                                    {{ exp.payer ? exp.payer[0] : '?' }}
+                                </div>
+                                <div>
+                                    <p class="text-sm font-bold">{{ exp.item }}</p>
+                                    <p class="text-[10px] text-gray-400">{{ exp.payer }} 支付了 ₩{{ exp.krw.toLocaleString() }}</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-4">
+                                <div class="text-right">
+                                    <p class="text-sm font-bold text-amber-800">HK${{ (exp.krw * exchangeRate).toFixed(1) }}</p>
+                                </div>
+                                <div class="flex gap-2">
+                                    <button @click="startEditExpense(i)" class="text-blue-400 text-xs p-1">✏️</button>
+                                    <button @click="deleteExpense(i)" class="text-red-300 text-xs p-1">🗑️</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div v-if="expenses.length === 0" class="text-center py-12 text-gray-300 text-xs">目前沒有任何開支紀錄</div>
+                    </div>
+                </div>
+            </div>
+
+            <div v-show="activeTab === 'map'" class="px-6 animate-fadeIn">
+                <div id="map" class="card-shadow mt-4"></div>
+                <div class="bg-white mt-6 rounded-[30px] p-6 card-shadow">
+                    <h4 class="text-sm font-bold mb-3">📍 當日景點座標</h4>
+                    <div class="space-y-2">
+                        <div v-for="p in currentDay.events.filter(e => e.address)" class="text-[11px] text-gray-500 flex justify-between">
+                            <span>{{ p.location }}</span>
+                            <span class="text-gray-300">{{ p.address }}</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+
+        <div v-if="showEventModal" class="fixed inset-0 bg-stone-900/40 backdrop-blur-sm z-[2000] flex items-end">
+            <div class="bg-white w-full rounded-t-[45px] p-10 animate-slideUp max-h-[85vh] overflow-y-auto">
+                <h3 class="text-xl font-bold mb-6">{{ isEditingEvent ? '編輯行程' : '新增行程' }}</h3>
+                <div class="space-y-4">
+                    <input v-model="eventForm.time" placeholder="時間 (如 14:00)" class="w-full p-4 bg-gray-50 rounded-2xl outline-none">
+                    <input v-model="eventForm.location" placeholder="行程名稱" class="w-full p-4 bg-gray-50 rounded-2xl outline-none">
+                    <input v-model="eventForm.address" placeholder="Google Map 地址" class="w-full p-4 bg-gray-50 rounded-2xl outline-none">
+                    <input v-model="eventForm.transport" placeholder="交通接駁 (如: 地鐵2號線)" class="w-full p-4 bg-gray-50 rounded-2xl outline-none">
+                    <textarea v-model="eventForm.note" placeholder="備註" class="w-full p-4 bg-gray-50 rounded-2xl outline-none h-24"></textarea>
+                    <div class="flex gap-4">
+                        <button @click="showEventModal = false" class="flex-1 py-4 text-gray-400 font-medium">取消</button>
+                        <button @click="saveEvent" class="flex-2 bg-amber-300 px-10 py-4 rounded-2xl font-bold">儲存</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <nav class="fixed bottom-0 left-0 right-0 bg-white/80 backdrop-blur-xl px-12 py-8 flex justify-between items-center z-[1000] max-w-md mx-auto rounded-t-[50px] shadow-2xl border-t border-amber-50">
+            <button @click="activeTab = 'itinerary'" :class="activeTab === 'itinerary' ? 'active-tab' : 'text-gray-300' ">
+                <p class="text-2xl">📅</p>
+            </button>
+            <button @click="activeTab = 'billing'" :class="activeTab === 'billing' ? 'active-tab' : 'text-gray-300' ">
+                <p class="text-2xl">💰</p>
+            </button>
+            <button @click="handleMapTab" :class="activeTab === 'map' ? 'active-tab' : 'text-gray-300' ">
+                <p class="text-2xl">📍</p>
+            </button>
+        </nav>
+    </div>
+
+    <script>
+        const { createApp, ref, computed, nextTick, watch } = Vue;
+
+        createApp({
+            setup() {
+                const activeTab = ref('itinerary');
+                const currentDayIndex = ref(0);
+                const exchangeRate = ref(0.0058);
+
+                // 行程資料
+                const itinerary = ref([
+                    { date: '29/4', week: 'Wed', events: [
+                        { time: '11:50', location: '仁川機場 (ICN)', address: 'Incheon International Airport', transport: '', note: '到著！', lat: 37.4602, lng: 126.4407 },
+                        { time: '14:00', location: '酒店擺行李', address: 'Seoul Station', transport: 'AREX 直通車', note: '首爾站附近', lat: 37.5559, lng: 126.9723 },
+                        { time: '15:00', location: '剪頭髮', address: 'Seongsu-dong', transport: '地鐵 2 號線', note: '分店選擇：聖水、新村、弘大', lat: 37.5445, lng: 127.0560 }
+                    ]},
+                    { date: '30/4', week: 'Thu', events: [{ time: '14:00', location: '弘大個人色彩', address: 'Hongdae', transport: '', note: '', lat: 37.5575, lng: 126.9245 }]},
+                    { date: '01/5', week: 'Fri', events: [{ time: '全日', location: '聖水洞行街', address: 'Seongsu', transport: '', note: 'Dior Pop-up', lat: 37.5445, lng: 127.0560 }]},
+                    { date: '02/5', week: 'Sat', events: [{ time: '11:00', location: '弘大 Lunch', address: 'Hongdae', transport: '', note: '', lat: 37.5575, lng: 126.9245 }, { time: '14:30', location: '醫美 (弘大)', address: 'Hongdae', transport: '步行', note: '完事食晚飯', lat: 37.5585, lng: 126.9255 }]},
+                    { date: '03/5', week: 'Sun', events: [{ time: '10:00', location: '首爾站 Outlet', address: 'Lotte Outlets Seoul Station', transport: '', note: '', lat: 37.5545, lng: 126.9707 }, { time: '19:00', location: '出發機場', address: 'Incheon Airport', transport: 'AREX', note: '22:30 機', lat: 37.4602, lng: 126.4407 }]}
+                ]);
+
+                // 記帳資料
+                const expenses = ref([
+                    { item: 'AREX 機場快線', payer: '我', krw: 9500 },
+                    { item: '炸雞晚餐', payer: '阿Ming', krw: 24000 }
+                ]);
+
+                // 狀態管理
+                const expenseForm = ref({ item: '', payer: '', krw: null });
+                const isEditingExpense = ref(false);
+                const currentExpenseIndex = ref(null);
+
+                const eventForm = ref({ time: '', location: '', address: '', transport: '', note: '' });
+                const showEventModal = ref(false);
+                const isEditingEvent = ref(false);
+                const currentEventIndex = ref(null);
+
+                const currentDay = computed(() => itinerary.value[currentDayIndex.value]);
+                const totalKRW = computed(() => expenses.value.reduce((sum, e) => sum + (e.krw || 0), 0));
+                const totalHKD = computed(() => totalKRW.value * exchangeRate.value);
+
+                // --- 分帳功能函數 ---
+                const startEditExpense = (index) => {
+                    isEditingExpense.value = true;
+                    currentExpenseIndex.value = index;
+                    expenseForm.value = { ...expenses.value[index] };
+                    window.scrollTo({ top: 0, behavior: 'smooth' }); // 自動捲回上方編輯
+                };
+
+                const saveExpense = () => {
+                    if (!expenseForm.value.item || !expenseForm.value.krw) return;
+                    if (isEditingExpense.value) {
+                        expenses.value[currentExpenseIndex.value] = { ...expenseForm.value };
+                        isEditingExpense.value = false;
+                        currentExpenseIndex.value = null;
+                    } else {
+                        expenses.value.unshift({ ...expenseForm.value });
+                    }
+                    expenseForm.value = { item: '', payer: '', krw: null };
+                };
+
+                const cancelExpenseEdit = () => {
+                    isEditingExpense.value = false;
+                    expenseForm.value = { item: '', payer: '', krw: null };
+                };
+
+                const deleteExpense = (index) => {
+                    if (confirm('確定要刪除這筆開支嗎？')) {
+                        expenses.value.splice(index, 1);
+                        if (isEditingExpense.value) cancelExpenseEdit();
+                    }
+                };
+
+                // --- 行程功能函數 ---
+                const openAddEvent = () => {
+                    isEditingEvent.value = false;
+                    eventForm.value = { time: '', location: '', address: '', transport: '', note: '' };
+                    showEventModal.value = true;
+                };
+
+                const editEvent = (index) => {
+                    isEditingEvent.value = true;
+                    currentEventIndex.value = index;
+                    eventForm.value = { ...itinerary.value[currentDayIndex.value].events[index] };
+                    showEventModal.value = true;
+                };
+
+                const saveEvent = () => {
+                    if (isEditingEvent.value) {
+                        itinerary.value[currentDayIndex.value].events[currentEventIndex.value] = { ...eventForm.value };
+                    } else {
+                        itinerary.value[currentDayIndex.value].events.push({ ...eventForm.value });
+                    }
+                    showEventModal.value = false;
+                };
+
+                const removeEvent = (index) => {
+                    if (confirm('刪除行程點？')) itinerary.value[currentDayIndex.value].events.splice(index, 1);
+                };
+
+                // --- 地圖 ---
+                const map = ref(null);
+                const handleMapTab = () => {
+                    activeTab.value = 'map';
+                    nextTick(() => {
+                        if (!map.value) {
+                            map.value = L.map('map', { zoomControl: false }).setView([37.5665, 126.9780], 12);
+                            L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png').addTo(map.value);
+                        }
+                        updateMarkers();
+                    });
+                };
+
+                const updateMarkers = () => {
+                    if (!map.value) return;
+                    map.value.eachLayer(l => { if (l instanceof L.Marker) map.value.removeLayer(l); });
+                    const pts = currentDay.value.events.filter(e => e.lat);
+                    pts.forEach(p => L.marker([p.lat, p.lng]).addTo(map.value).bindPopup(p.location));
+                    if (pts.length) {
+                        const group = new L.featureGroup(pts.map(p => L.marker([p.lat, p.lng])));
+                        map.value.fitBounds(group.getBounds().pad(0.5));
+                    }
+                };
+
+                watch(currentDayIndex, updateMarkers);
+
+                return {
+                    activeTab, currentDayIndex, itinerary, currentDay,
+                    expenses, expenseForm, isEditingExpense, saveExpense, startEditExpense, deleteExpense, cancelExpenseEdit,
+                    totalKRW, totalHKD, exchangeRate,
+                    showEventModal, eventForm, openAddEvent, saveEvent, editEvent, removeEvent, isEditingEvent,
+                    handleMapTab
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
